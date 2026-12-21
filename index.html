@@ -280,6 +280,28 @@
             line-height: 1.5;
         }
         
+        .error-message {
+            display: none;
+            margin-top: 20px;
+            padding: 15px 20px;
+            background-color: #fff5f5;
+            border-left: 4px solid #e03131;
+            border-radius: 8px;
+            color: #c92a2a;
+            font-size: 15px;
+            word-break: break-all;
+        }
+
+        .error-message a {
+            color: #c92a2a;
+        }
+
+        button:disabled {
+            opacity: 0.7;
+            cursor: wait;
+            transform: none;
+        }
+
         .success-message {
             color: var(--success-color);
             text-align: center;
@@ -342,15 +364,17 @@
                 <li>공개보기링크로 직접 캔바 디자인이 삽입되지 않을때 임베드 링크를 사용하면 삽입이 가능합니다.</li>
                 <li>구글사이트나 패들렛에 캔바 디자인을 삽입할 때 사용하면 편리합니다.</li>
                 <li>대용량 파일의 경우 로딩 시간이 길어질 수 있습니다.</li>
-                <li>이 변환기는 모든 캔바 공개보기 링크에서 작동합니다.</li>
+                <li>짧은 링크(https://canva.link/...)와 긴 링크(https://www.canva.com/design/...) 모두 입력할 수 있습니다.</li>
+                <li>짧은 링크는 원래 주소를 확인하는 과정이 있어 몇 초 걸릴 수 있습니다.</li>
             </ul>
         </div>
         
         <label for="urls">캔바 공개보기 URL 입력</label>
-        <textarea id="urls" rows="3" placeholder="https://www.canva.com/design/DAFxxx/xxx/watch?utm_content=DAFxxx
+        <textarea id="urls" rows="3" placeholder="https://canva.link/xxxxxxxx 또는 https://www.canva.com/design/DAFxxx/xxx/view
 여러 개의 링크를 한 번에 변환하려면 각 링크를 새 줄에 입력하세요."></textarea>
         
         <button id="convert">임베드 링크 생성하기</button>
+        <div id="errorMessage" class="error-message"></div>
         
         <div class="result-container" id="resultContainer" style="display: none;">
             <label for="result">임베드 URL 결과:</label>
@@ -410,14 +434,78 @@
     </footer>
 
     <script>
-        document.getElementById('convert').addEventListener('click', function() {
-            const urls = document.getElementById('urls').value.trim().split('\n');
-            const convertedUrls = urls.map(url => convertToEmbedUrl(url.trim())).filter(url => url);
-            
+        // 짧은 링크(canva.link)를 원래 주소로 풀어 주는 Google Apps Script 웹앱 주소
+        // 배포 방법은 apps-script/Code.gs 상단 주석 참고. 비워 두면 짧은 링크는 수동 안내만 표시
+        const RESOLVER_URL = '';
+
+        function fetchWithTimeout(url, ms = 15000) {
+            const controller = new AbortController();
+            const timer = setTimeout(() => controller.abort(), ms);
+            return fetch(url, { signal: controller.signal }).finally(() => clearTimeout(timer));
+        }
+
+        // 문자열 안에서 캔바 디자인 주소(디자인 ID + 공유 토큰)를 찾아 반환
+        function findDesignUrl(text) {
+            if (!text) return '';
+            const decoded = String(text).replace(/\\\//g, '/').replace(/&amp;/g, '&');
+            const match = decoded.match(/https?:\/\/(?:www\.)?canva\.com\/design\/[A-Za-z0-9_-]+\/[A-Za-z0-9_-]+\/(?:view|watch)/);
+            return match ? match[0] : '';
+        }
+
+        function isShortLink(url) {
+            return /^(https?:\/\/)?(www\.)?canva\.link\//i.test(url);
+        }
+
+        async function resolveShortLink(url) {
+            if (!RESOLVER_URL) return '';
+            const shortUrl = /^https?:\/\//i.test(url) ? url : 'https://' + url;
+            try {
+                const res = await fetchWithTimeout(RESOLVER_URL + '?url=' + encodeURIComponent(shortUrl));
+                const data = await res.json();
+                return findDesignUrl(data && data.url);
+            } catch (e) {
+                return '';
+            }
+        }
+
+        const convertButton = document.getElementById('convert');
+
+        convertButton.addEventListener('click', async function() {
+            const urls = document.getElementById('urls').value.trim().split('\n').map(u => u.trim()).filter(u => u);
+            const errorBox = document.getElementById('errorMessage');
+            errorBox.style.display = 'none';
+            errorBox.innerHTML = '';
+
+            const originalLabel = convertButton.textContent;
+            convertButton.disabled = true;
+            convertButton.textContent = urls.some(isShortLink) ? '짧은 링크 확인 중...' : originalLabel;
+
+            const failed = [];
+            const convertedUrls = await Promise.all(urls.map(async (url) => {
+                let longUrl = url;
+                if (isShortLink(url)) {
+                    longUrl = await resolveShortLink(url);
+                    if (!longUrl) {
+                        failed.push(url);
+                        return '';
+                    }
+                }
+                return convertToEmbedUrl(longUrl);
+            }));
+
+            convertButton.disabled = false;
+            convertButton.textContent = originalLabel;
+
             const resultTextarea = document.getElementById('result');
-            resultTextarea.value = convertedUrls.join('\n');
-            
-            document.getElementById('resultContainer').style.display = 'block';
+            resultTextarea.value = convertedUrls.filter(u => u).join('\n');
+            document.getElementById('resultContainer').style.display = resultTextarea.value ? 'block' : 'none';
+
+            if (failed.length) {
+                errorBox.innerHTML = '아래 짧은 링크는 자동 변환에 실패했습니다.<br>'
+                    + failed.map(u => '<a href="' + encodeURI(u) + '" target="_blank" rel="noopener">' + u.replace(/</g, '&lt;') + '</a>').join('<br>')
+                    + '<br><br>링크를 클릭해 새 탭에서 연 뒤, 주소창의 긴 주소(https://www.canva.com/design/...)를 복사해 다시 붙여넣어 주세요.';
+                errorBox.style.display = 'block';
+            }
         });
 
         document.getElementById('copyButton').addEventListener('click', function() {
@@ -435,6 +523,12 @@
 
         function convertToEmbedUrl(url) {
             if (!url) return '';
+
+            // 디자인 ID와 공유 토큰을 뽑아 임베드 주소로 조립
+            const match = url.match(/canva\.com\/design\/([A-Za-z0-9_-]+)\/([A-Za-z0-9_-]+)/);
+            if (match) {
+                return 'https://www.canva.com/design/' + match[1] + '/' + match[2] + '/view?embed';
+            }
             
             // "watch?" 또는 "view?" 부분을 찾음
             const watchIndex = url.indexOf('watch?');
